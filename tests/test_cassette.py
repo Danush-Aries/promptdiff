@@ -91,3 +91,16 @@ def test_cassette_is_stable_diffable(tmp_path):
     assert first == second == a
     # and a reload -> reserialize is stable too
     assert Cassette.load(path).serialize() == a
+
+
+def test_recording_redacts_metadata_without_mutating_input(tmp_path):
+    raw = {"items": [{"headers": {"X-API-Key": "private-value"}}]}
+    params = {"extra_headers": {"Authorization": "private-value"}, "temperature": 0}
+    cas = Cassette(path=str(tmp_path / "redacted.json"))
+    live = StubLiveProvider()
+    live.generate = lambda *_: Completion("ok", live.model, live.name, raw=raw)
+    RecordingProvider(live, cas).generate("q", params)
+    assert "private-value" not in cas.serialize()
+    assert raw["items"][0]["headers"]["X-API-Key"] == "private-value"
+    assert params["extra_headers"]["Authorization"] == "private-value"
+    assert cas.get(cassette_key(live.name, live.model, "q", params)).response.text == "ok"

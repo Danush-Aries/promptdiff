@@ -75,7 +75,7 @@ cases:
 ```bash
 export OPENAI_API_KEY=sk-...
 promptdiff record prompts/          # writes tests/cassettes/greetings.json
-git add tests/cassettes/            # commit the fixture
+# Review tests/cassettes/greetings.json locally before sharing.
 ```
 
 **3. Run forever, offline and free** — locally and in CI:
@@ -117,12 +117,15 @@ Cassettes are small, sorted, pretty JSON — they review cleanly in a PR. Record
 
 | mode | behaviour |
 |---|---|
-| `none` | live only, never touch cassette (default in pytest — strictly hermetic) |
+| `none` | CLI and pytest replay only, with no live requests |
 | `once` | replay if present, else record (default for `run`) |
 | `new_episodes` | replay existing, record misses |
 | `all` | always re-record |
 
-Secret-looking keys in a provider's raw response are redacted before they hit disk.
+The recorder redacts common credentials in request parameters and raw response
+metadata, including headers nested in lists. It preserves prompts and completion
+text for replay. Use synthetic examples, review fixtures before committing, and
+rotate any credentials previously shared. Existing cassettes are unchanged.
 
 ## pytest usage
 
