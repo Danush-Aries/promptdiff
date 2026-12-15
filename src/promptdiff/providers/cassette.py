@@ -8,6 +8,7 @@ record modes mirror VCR: ``none`` | ``once`` | ``new_episodes`` | ``all``.
 from __future__ import annotations
 
 import datetime as _dt
+from dataclasses import replace
 from typing import Any
 
 from ..models import Cassette, CassetteEntry, Completion, cassette_key
@@ -17,7 +18,22 @@ RECORD_MODES = ("none", "once", "new_episodes", "all")
 
 # Keys redacted from a stored ``raw`` blob so secrets never land in a committed cassette.
 _REDACT_KEYS = frozenset(
-    {"api_key", "authorization", "auth", "token", "openai_api_key", "anthropic_api_key"}
+    {
+        "api_key",
+        "x_api_key",
+        "authorization",
+        "auth",
+        "token",
+        "openai_api_key",
+        "anthropic_api_key",
+        "access_token",
+        "refresh_token",
+        "password",
+        "client_secret",
+        "cookie",
+        "set_cookie",
+        "proxy_authorization",
+    }
 )
 
 
@@ -27,15 +43,18 @@ def _now() -> str:
 
 def redact(raw: dict[str, Any]) -> dict[str, Any]:
     """Recursively blank out secret-looking keys in a provider ``raw`` blob."""
-    out: dict[str, Any] = {}
-    for k, v in raw.items():
-        if k.lower() in _REDACT_KEYS:
-            out[k] = "***REDACTED***"
-        elif isinstance(v, dict):
-            out[k] = redact(v)
-        else:
-            out[k] = v
-    return out
+
+    def clean(value: Any) -> Any:
+        if isinstance(value, dict):
+            return redact(value)
+        if isinstance(value, (list, tuple)):
+            return [clean(item) for item in value]
+        return value
+
+    return {
+        key: "***REDACTED***" if key.lower().replace("-", "_") in _REDACT_KEYS else clean(value)
+        for key, value in raw.items()
+    }
 
 
 class RecordingProvider(Provider):
@@ -96,7 +115,7 @@ class RecordingProvider(Provider):
             key=key,
             provider=self.inner.name,
             model=model,
-            request={"prompt": prompt, "params": canonical},
+            request={"prompt": prompt, "params": redact(canonical)},
             response=stored,
             recorded_at=_now(),
         )
@@ -113,8 +132,8 @@ def make_entry(
         key=cassette_key(provider, model, prompt, params),
         provider=provider,
         model=model,
-        request={"prompt": prompt, "params": canonical},
-        response=completion,
+        request={"prompt": prompt, "params": redact(canonical)},
+        response=replace(completion, raw=redact(completion.raw)),
         recorded_at=_now(),
     )
 
