@@ -1,4 +1,4 @@
-# promptdiff
+# Promptdiff — LLM regression testing
 
 **pytest for LLM prompts.** A regression-testing harness that catches when a prompt edit or a model swap *silently* regresses your outputs — before it ships.
 
@@ -21,7 +21,7 @@ Teams ship these changes blind. **promptdiff is the missing red build.**
 
 ## Why it's different
 
-There are great eval tools already. promptdiff is the only one that combines the three things a normal Python team actually wants:
+There are great eval tools already. promptdiff is designed around three complementary capabilities:
 
 1. **Snapshot / baseline regression as the core primitive** — like Jest snapshots or `syrupy`. Record the expected output once, commit it, and fail the build the moment it drifts. Not "is my model good?" but "**did my change change something?**"
 2. **Native pytest ergonomics** — cases are collected and reported by pytest itself. `pytest -k`, `-x`, `-q`, fixtures, xdist, and every CI reporter just work. No new mental model.
