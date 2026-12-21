@@ -1,4 +1,5 @@
 """snapshot assertion: record-once, compare-forever, diff-on-drift, update flag."""
+
 from __future__ import annotations
 
 from promptdiff import assertions
@@ -11,10 +12,10 @@ def _snap(negate=False):
 
 
 def _ctx(tmp_path, update=False):
-    case = Case(name="c1", provider="replay", model="m", prompt="p",
-                source_file="mysuite.yaml")
-    return EvalContext(case=case, snapshot_dir=str(tmp_path / "__snapshots__"),
-                       update_snapshots=update)
+    case = Case(name="c1", provider="replay", model="m", prompt="p", source_file="mysuite.yaml")
+    return EvalContext(
+        case=case, snapshot_dir=str(tmp_path / "__snapshots__"), update_snapshots=update
+    )
 
 
 def test_snapshot_first_run_records(tmp_path):
@@ -27,8 +28,8 @@ def test_snapshot_first_run_records(tmp_path):
 
 def test_snapshot_match_passes(tmp_path):
     ctx = _ctx(tmp_path)
-    _snap().run("stable output", ctx)          # records
-    res = _snap().run("stable output", ctx)    # compares
+    _snap().run("stable output", ctx)  # records
+    res = _snap().run("stable output", ctx)  # compares
     assert res.passed
     assert res.detail["status"] == "match"
 

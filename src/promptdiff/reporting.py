@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from xml.sax.saxutils import escape
+from xml.etree import ElementTree as ET
 
 from rich.console import Console
 from rich.table import Table
@@ -55,26 +55,36 @@ def render_console_str(run: RunResult) -> str:
     return buf.getvalue()
 
 
-def to_junit_xml(run: RunResult) -> str:
-    """Serialize a run as a JUnit XML testsuite for CI reporters."""
+def _junit_suite(run: RunResult) -> ET.Element:
     counts = run.counts
-    lines = ['<?xml version="1.0" encoding="utf-8"?>']
-    lines.append(
-        f'<testsuite name="{escape(run.suite_name)}" tests="{counts["total"]}" '
-        f'failures="{counts["failed"]}" errors="{counts["errors"]}">'
+    suite = ET.Element(
+        "testsuite",
+        name=run.suite_name,
+        tests=str(counts["total"]),
+        failures=str(counts["failed"]),
+        errors=str(counts["errors"]),
     )
-    for c in run.case_results:
-        lines.append(
-            f'  <testcase name="{escape(c.case_name)}" time="{(c.duration_ms or 0) / 1000:.4f}">'
+    for case in run.case_results:
+        item = ET.SubElement(
+            suite, "testcase", name=case.case_name, time=f"{(case.duration_ms or 0) / 1000:.4f}"
         )
-        if c.error:
-            lines.append(f'    <error message="{escape(c.error)}"/>')
-        elif not c.passed:
-            msg = "; ".join(f"{a.type}: {a.message}" for a in c.failed_assertions)
-            lines.append(f'    <failure message="{escape(msg)}"/>')
-        lines.append("  </testcase>")
-    lines.append("</testsuite>")
-    return "\n".join(lines) + "\n"
+        if case.error:
+            ET.SubElement(item, "error", message=case.error)
+        elif not case.passed:
+            msg = "; ".join(f"{a.type}: {a.message}" for a in case.failed_assertions)
+            ET.SubElement(item, "failure", message=msg)
+    return suite
+
+
+def to_junit_xml(run: RunResult, *others: RunResult) -> str:
+    """Write one XML document, preserving the single-suite root for one run."""
+    if others:
+        root = ET.Element("testsuites")
+        root.extend(_junit_suite(result) for result in (run, *others))
+    else:
+        root = _junit_suite(run)
+    ET.indent(root)
+    return ET.tostring(root, encoding="unicode", xml_declaration=True) + "\n"
 
 
 __all__ = ["render_console", "render_console_str", "to_junit_xml"]

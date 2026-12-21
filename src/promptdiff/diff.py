@@ -54,10 +54,23 @@ class DiffReport:
         return out
 
 
-def diff_reports(baseline: Report, current: Report) -> DiffReport:
-    """Compare two reports and classify each case."""
-    base = {c.case_name: c.passed for c in baseline.run.case_results}
-    curr = {c.case_name: c.passed for c in current.run.case_results}
+def _statuses(reports: Report | list[Report], qualified: bool) -> dict[str, bool]:
+    statuses = {}
+    for report in [reports] if isinstance(reports, Report) else reports:
+        prefix = f"{report.run.suite_name}::" if qualified else ""
+        for case in report.run.case_results:
+            name = prefix + case.case_name
+            if name in statuses:
+                raise ValueError(f"duplicate report case: {name}")
+            statuses[name] = case.passed
+    return statuses
+
+
+def diff_reports(baseline: Report | list[Report], current: Report | list[Report]) -> DiffReport:
+    """Qualify case names by suite when either input includes multiple reports."""
+    qualified = isinstance(baseline, list) or isinstance(current, list)
+    base = _statuses(baseline, qualified)
+    curr = _statuses(current, qualified)
     names = sorted(set(base) | set(curr))
 
     deltas: list[CaseDelta] = []

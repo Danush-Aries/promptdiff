@@ -29,14 +29,8 @@ class ReplayProvider(Provider):
         key = cassette_key(provider, model, prompt, params)
         entry = self.cassette.get(key)
         if entry is None:
-            # Secondary safety: exact prompt match across any recorded entry.
-            for e in self.cassette.entries.values():
-                if e.request.get("prompt") == prompt:
-                    entry = e
-                    break
-        if entry is None:
             raise CassetteMiss(
-                f"no cassette entry for prompt (model={model!r}); "
+                f"no cassette entry for request (provider={provider!r}, model={model!r}); "
                 f"record it first with `promptdiff record`"
             )
         return entry.response

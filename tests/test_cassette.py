@@ -1,4 +1,5 @@
 """Cassette / provider tests: determinism, replay, miss-not-network, roundtrip."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -13,6 +14,7 @@ from promptdiff.providers.replay import ReplayProvider
 
 class StubLiveProvider(Provider):
     """A fake 'live' provider — proves record/replay never touches a real network."""
+
     name = "openai"
 
     def __init__(self, text="stub-response", model="gpt-4o-mini"):
@@ -38,8 +40,15 @@ def test_cassette_key_is_deterministic():
 
 def test_replay_returns_recorded_completion(tmp_path):
     cas = Cassette(path=str(tmp_path / "c.json"))
-    cas.put(make_entry("openai", "gpt-4o-mini", "hi", {"temperature": 0},
-                       Completion(text="recorded!", model="gpt-4o-mini", provider="openai")))
+    cas.put(
+        make_entry(
+            "openai",
+            "gpt-4o-mini",
+            "hi",
+            {"temperature": 0},
+            Completion(text="recorded!", model="gpt-4o-mini", provider="openai"),
+        )
+    )
     rp = ReplayProvider(cas)
     out = rp.generate("hi", {"temperature": 0, "_provider": "openai", "_model": "gpt-4o-mini"})
     assert out.text == "recorded!"
@@ -78,8 +87,15 @@ def test_recording_roundtrip(tmp_path):
 def test_cassette_is_stable_diffable(tmp_path):
     path = str(tmp_path / "s.json")
     cas = Cassette(path=path)
-    cas.put(make_entry("openai", "m", "p", {"temperature": 0},
-                       Completion(text="t", model="m", provider="openai")))
+    cas.put(
+        make_entry(
+            "openai",
+            "m",
+            "p",
+            {"temperature": 0},
+            Completion(text="t", model="m", provider="openai"),
+        )
+    )
     a = cas.serialize()
     # saving twice is byte-identical (sorted keys, pretty JSON)
     cas.save()
@@ -91,3 +107,39 @@ def test_cassette_is_stable_diffable(tmp_path):
     assert first == second == a
     # and a reload -> reserialize is stable too
     assert Cassette.load(path).serialize() == a
+
+
+def test_recording_redacts_metadata_without_mutating_input(tmp_path):
+    raw = {"items": [{"headers": {"X-API-Key": "private-value"}}]}
+    params = {"extra_headers": {"Authorization": "private-value"}, "temperature": 0}
+    cas = Cassette(path=str(tmp_path / "redacted.json"))
+    live = StubLiveProvider()
+    live.generate = lambda *_: Completion("ok", live.model, live.name, raw=raw)
+    RecordingProvider(live, cas).generate("q", params)
+    assert "private-value" not in cas.serialize()
+    assert raw["items"][0]["headers"]["X-API-Key"] == "private-value"
+    assert params["extra_headers"]["Authorization"] == "private-value"
+    assert cas.get(cassette_key(live.name, live.model, "q", params)).response.text == "ok"
+
+
+@pytest.mark.parametrize(
+    "change", [{"_model": "other"}, {"_provider": "other"}, {"temperature": 1}]
+)
+def test_same_prompt_different_request_is_a_miss(tmp_path, change):
+    cas = Cassette(path=str(tmp_path / "c.json"))
+    params = {"temperature": 0, "_model": "m", "_provider": "openai"}
+    cas.put(make_entry("openai", "m", "hi", params, Completion("old", "m", "openai")))
+    with pytest.raises(CassetteMiss):
+        ReplayProvider(cas).generate("hi", {**params, **change})
+
+
+def test_make_entry_redacts_nested_credentials_but_preserves_text():
+    params = {"headers": [{"Proxy-Authorization": "private", "Accept": "json"}]}
+    raw = {"items": ({"Set-Cookie": "private", "access_token": "private"},)}
+    completion = Completion("public reply", "m", "openai", raw=raw)
+    entry = make_entry("openai", "m", "public prompt", params, completion)
+    assert "private" not in str(entry.to_dict())
+    assert entry.request["params"]["headers"][0]["Accept"] == "json"
+    assert entry.request["prompt"] == "public prompt"
+    assert entry.response.text == "public reply"
+    assert completion.raw["items"][0]["Set-Cookie"] == "private"

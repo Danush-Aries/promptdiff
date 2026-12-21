@@ -1,4 +1,5 @@
 """Assertion unit tests against known literal strings (no provider, no network)."""
+
 from __future__ import annotations
 
 import pytest

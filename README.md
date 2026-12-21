@@ -35,13 +35,30 @@ There are great eval tools already. promptdiff is designed around three compleme
 
 ## Install
 
+From the repository root, in a Python 3.10+ virtual environment:
+
 ```bash
-pip install promptdiff            # core: typer, rich, pyyaml, jsonschema
-pip install promptdiff[llm]       # + openai, anthropic (only needed to record)
-pip install promptdiff[dev]       # + pytest, ruff, coverage
+python -m pip install -e .          # core: typer, rich, pyyaml, jsonschema
+python -m pip install -e ".[llm]"   # optional: OpenAI and Anthropic SDKs for recording
+python -m pip install -e ".[dev]"   # optional: pytest, ruff, coverage
 ```
 
 ## 60-second quickstart
+
+Run the committed example from the repository root, without an API key:
+
+```bash
+promptdiff run tests/fixtures
+```
+
+Or start in an empty directory after installation:
+
+```bash
+promptdiff init            # creates a suite and a synthetic cassette; won't overwrite edits
+promptdiff run prompts/    # both cases replay offline
+```
+
+## Record your own responses
 
 **1. Write a suite** — `prompts/greetings.promptdiff.yaml`:
 
@@ -53,7 +70,7 @@ defaults:
   params: { temperature: 0 }
 cases:
   - name: capital_of_france
-    prompt: "What is the capital of France? One word."
+    prompt: "What is the capital of France? Answer in one word."
     assertions:
       - type: contains
         value: Paris
@@ -70,12 +87,11 @@ cases:
             age:  { type: integer, minimum: 0 }
 ```
 
-**2. Record once** (the only step that touches the network / costs money):
+**2. Record once** with the `llm` extra installed and `OPENAI_API_KEY` set in your environment. This makes paid live requests for missing entries:
 
 ```bash
-export OPENAI_API_KEY=sk-...
-promptdiff record prompts/          # writes tests/cassettes/greetings.json
-git add tests/cassettes/            # commit the fixture
+promptdiff record prompts/greetings.promptdiff.yaml
+# Review tests/cassettes/greetings.json locally before sharing.
 ```
 
 **3. Run forever, offline and free** — locally and in CI:
@@ -84,7 +100,7 @@ git add tests/cassettes/            # commit the fixture
 promptdiff run prompts/             # exit 0 all pass · 1 failure · 3 cassette miss
 ```
 
-Now change a prompt or bump the model, re-run, and get an instant red build if anything regressed.
+Replay matches the provider, model, rendered prompt, and generation parameters such as temperature. Changing them causes a cassette miss, not a live request. Record the new request before comparing results. Use `promptdiff record prompts/ --overwrite` to refresh even matching entries.
 
 ## Assertion reference
 
@@ -109,20 +125,23 @@ Any assertion accepts `negate: true`. `not_contains` is just `contains` + `negat
     - type: snapshot
 ```
 
-First run records the output and passes (marked *new*). Every later run compares byte-for-byte and **fails with a unified diff** on drift. Accept an intended change with `promptdiff run --update-snapshots`.
+First run records the output and passes (marked *new*). Every later run compares byte-for-byte and **fails with a unified diff** on drift. Accept an intended change with `promptdiff run prompts/ --update-snapshots`.
 
 ## Cassettes & record modes
 
-Cassettes are small, sorted, pretty JSON — they review cleanly in a PR. Record modes mirror VCR:
+Cassettes are sorted, pretty-printed JSON. `promptdiff run` is always offline unless you pass `--online`. With a live provider, `--record-mode` controls online runs:
 
 | mode | behaviour |
 |---|---|
-| `none` | live only, never touch cassette (default in pytest — strictly hermetic) |
-| `once` | replay if present, else record (default for `run`) |
+| `none` | CLI and pytest replay only, with no live requests |
+| `once` | replay if present, else record (default for `run --online`) |
 | `new_episodes` | replay existing, record misses |
 | `all` | always re-record |
 
-Secret-looking keys in a provider's raw response are redacted before they hit disk.
+The recorder redacts common credentials in request parameters and raw response
+metadata, including headers nested in lists. It preserves prompts and completion
+text for replay. Use synthetic examples, review fixtures before committing, and
+rotate any credentials previously shared. Existing cassettes are unchanged.
 
 ## pytest usage
 
@@ -134,36 +153,41 @@ pytest -k capital_of_france                 # filter by case name
 pytest --promptdiff-update-snapshots        # accept snapshot changes
 ```
 
-You can also define cases in Python:
+To run a suite in a Python test from this repository:
 
 ```python
-import promptdiff
+from promptdiff import run_suite
+from promptdiff.loader import load_suite_file
 
-@promptdiff.case("says_hi", prompt="Say hi", assertions=[{"type": "contains", "value": "hi"}])
-def _(): ...
+def test_greetings():
+    suite = load_suite_file("tests/fixtures/greetings.promptdiff.yaml")
+    assert run_suite(suite).passed
 ```
 
 ## CI regression gate with `diff`
 
-Emit a JSON report per branch and diff them to fail the build only on *regressions* (a case that flipped pass -> fail):
+Save a baseline before editing, then compare with a new run. `diff` exits 1 for *regressions* (a case that flipped pass → fail). For multiple suites, JSON reports are arrays and `diff` identifies cases by `suite::case`.
 
 ```bash
-promptdiff run prompts/ --report json --out current.json
+promptdiff run tests/fixtures --report json --out baseline.json
+# Make changes, then generate the current report.
+promptdiff run tests/fixtures --report json --out current.json
 promptdiff diff baseline.json current.json      # exit 1 if any regression
 ```
 
 ```yaml
-# .github/workflows/prompts.yml
-- run: pip install promptdiff
-- run: promptdiff run prompts/          # green on a fresh fork, no secrets needed
+# GitHub Actions steps after checkout and Python setup
+- run: python -m pip install .
+- run: promptdiff run tests/fixtures    # no secrets needed
 ```
 
-## Config (`promptdiff.yaml` / `[tool.promptdiff]`)
+## Cassette directory
+
+The CLI accepts `--cassette-dir`. For pytest, set the directory in `pyproject.toml`:
 
 ```toml
-[tool.promptdiff]
-cassette_dir = "tests/cassettes"
-record_mode = "none"        # hermetic by default under pytest
+[tool.pytest.ini_options]
+promptdiff_cassette_dir = "tests/cassettes"
 ```
 
 ## Exit codes
@@ -174,7 +198,7 @@ record_mode = "none"        # hermetic by default under pytest
 
 ```bash
 pip install -e ".[dev]"
-ruff check src && ruff format --check src
+ruff check src tests && ruff format --check src tests
 pytest -q
 ```
 

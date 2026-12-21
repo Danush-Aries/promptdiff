@@ -50,6 +50,7 @@ packages = ["src/promptdiff"]
 testpaths = ["tests"]
 addopts = "-q"
 pythonpath = ["src"]
+promptdiff_cassette_dir = "tests/cassettes"
 
 [tool.ruff]
 line-length = 100
@@ -59,7 +60,3 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 ignore = ["B008"]
-
-[tool.promptdiff]
-cassette_dir = "tests/cassettes"
-record_mode = "none"

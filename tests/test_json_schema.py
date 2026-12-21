@@ -1,4 +1,5 @@
 """json_schema assertion + JSON extractor tests (real schema, real jsonschema lib)."""
+
 from __future__ import annotations
 
 from promptdiff import assertions
@@ -50,7 +51,7 @@ def test_json_schema_non_json_output():
 
 def test_json_extractor_handles_fences_and_prose():
     assert extract_json('{"a": 1}') == {"a": 1}
-    fenced = "Here you go:\n```json\n{\"a\": 2}\n```\nthanks"
+    fenced = 'Here you go:\n```json\n{"a": 2}\n```\nthanks'
     assert extract_json(fenced) == {"a": 2}
     prose = 'The answer is {"a": 3} as requested.'
     assert extract_json(prose) == {"a": 3}

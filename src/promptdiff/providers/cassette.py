@@ -8,6 +8,7 @@ record modes mirror VCR: ``none`` | ``once`` | ``new_episodes`` | ``all``.
 from __future__ import annotations
 
 import datetime as _dt
+from dataclasses import replace
 from typing import Any
 
 from ..models import Cassette, CassetteEntry, Completion, cassette_key
@@ -15,9 +16,24 @@ from .base import CassetteMiss, Provider
 
 RECORD_MODES = ("none", "once", "new_episodes", "all")
 
-# Keys redacted from a stored ``raw`` blob so secrets never land in a committed cassette.
+# Common credential fields in request parameters and raw response metadata.
 _REDACT_KEYS = frozenset(
-    {"api_key", "authorization", "auth", "token", "openai_api_key", "anthropic_api_key"}
+    {
+        "api_key",
+        "x_api_key",
+        "authorization",
+        "auth",
+        "token",
+        "openai_api_key",
+        "anthropic_api_key",
+        "access_token",
+        "refresh_token",
+        "password",
+        "client_secret",
+        "cookie",
+        "set_cookie",
+        "proxy_authorization",
+    }
 )
 
 
@@ -26,16 +42,19 @@ def _now() -> str:
 
 
 def redact(raw: dict[str, Any]) -> dict[str, Any]:
-    """Recursively blank out secret-looking keys in a provider ``raw`` blob."""
-    out: dict[str, Any] = {}
-    for k, v in raw.items():
-        if k.lower() in _REDACT_KEYS:
-            out[k] = "***REDACTED***"
-        elif isinstance(v, dict):
-            out[k] = redact(v)
-        else:
-            out[k] = v
-    return out
+    """Copy metadata, redacting credential fields even inside nested sequences."""
+
+    def clean(value: Any) -> Any:
+        if isinstance(value, dict):
+            return redact(value)
+        if isinstance(value, (list, tuple)):
+            return [clean(item) for item in value]
+        return value
+
+    return {
+        key: "***REDACTED***" if key.lower().replace("-", "_") in _REDACT_KEYS else clean(value)
+        for key, value in raw.items()
+    }
 
 
 class RecordingProvider(Provider):
@@ -62,59 +81,34 @@ class RecordingProvider(Provider):
 
     def generate(self, prompt: str, params: dict[str, Any]) -> Completion:
         model = params.get("_model", getattr(self.inner, "model", ""))
-        key = cassette_key(self.inner.name, model, prompt, params)
-        existing = self.cassette.get(key)
-
         if self.mode == "none":
             return self.inner.generate(prompt, params)
 
-        if existing is not None and self.mode in {"once", "new_episodes"}:
-            return existing.response
+        if self.mode in {"once", "new_episodes"}:
+            existing = self.cassette.get(cassette_key(self.inner.name, model, prompt, params))
+            if existing is not None:
+                return existing.response
 
         # Cache miss (or mode == "all"): call live and record.
         completion = self.inner.generate(prompt, params)
-        stored = completion
         if not self.store_raw:
-            stored = Completion(
-                text=completion.text,
-                model=completion.model,
-                provider=completion.provider,
-                usage=completion.usage,
-                latency_ms=completion.latency_ms,
-            )
-        elif completion.raw:
-            stored = Completion(
-                text=completion.text,
-                model=completion.model,
-                provider=completion.provider,
-                raw=redact(completion.raw),
-                usage=completion.usage,
-                latency_ms=completion.latency_ms,
-            )
-        canonical = {k: v for k, v in params.items() if not k.startswith("_")}
-        entry = CassetteEntry(
-            key=key,
-            provider=self.inner.name,
-            model=model,
-            request={"prompt": prompt, "params": canonical},
-            response=stored,
-            recorded_at=_now(),
-        )
+            completion = replace(completion, raw={})
+        entry = make_entry(self.inner.name, model, prompt, params, completion)
         self.cassette.put(entry)
-        return stored
+        return entry.response
 
 
 def make_entry(
     provider: str, model: str, prompt: str, params: dict[str, Any], completion: Completion
 ) -> CassetteEntry:
-    """Build a :class:`CassetteEntry` (used by tests and manual recording)."""
+    """Build a redacted cassette entry without modifying the original request or response."""
     canonical = {k: v for k, v in params.items() if not k.startswith("_")}
     return CassetteEntry(
         key=cassette_key(provider, model, prompt, params),
         provider=provider,
         model=model,
-        request={"prompt": prompt, "params": canonical},
-        response=completion,
+        request={"prompt": prompt, "params": redact(canonical)},
+        response=replace(completion, raw=redact(completion.raw)),
         recorded_at=_now(),
     )
 

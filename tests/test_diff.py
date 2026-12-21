@@ -1,4 +1,5 @@
 """Baseline-vs-current diff classification tests."""
+
 from __future__ import annotations
 
 from promptdiff.diff import diff_reports
@@ -7,12 +8,18 @@ from promptdiff.models import CaseResult, Completion, Report, RunResult
 
 def _report(statuses: dict[str, bool]) -> Report:
     results = [
-        CaseResult(case_name=name, passed=ok,
-                   completion=Completion(text="", model="m", provider="replay"))
+        CaseResult(
+            case_name=name, passed=ok, completion=Completion(text="", model="m", provider="replay")
+        )
         for name, ok in statuses.items()
     ]
-    run = RunResult(suite_name="s", provider="replay", model="m",
-                    started_at="2026-01-01T00:00:00+00:00", case_results=results)
+    run = RunResult(
+        suite_name="s",
+        provider="replay",
+        model="m",
+        started_at="2026-01-01T00:00:00+00:00",
+        case_results=results,
+    )
     return Report(run=run, promptdiff_version="0.1.0")
 
 

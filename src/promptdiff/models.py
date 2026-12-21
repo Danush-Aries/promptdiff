@@ -200,7 +200,10 @@ class Report:
 
     @classmethod
     def from_json(cls, s: str) -> Report:
-        d = json.loads(s)
+        return cls.from_dict(json.loads(s))
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Report:
         run_d = d["run"]
         case_results = [
             CaseResult(

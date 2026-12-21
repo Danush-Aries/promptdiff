@@ -13,17 +13,20 @@ Exit codes: 0 all pass · 1 assertion failure/regression · 2 config/load error
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import typer
+import yaml
 
 from . import __version__, assertions
 from .diff import diff_reports, render_diff_console
-from .loader import LoaderError, discover_suites
-from .models import Report
+from .loader import LoaderError, discover_suites, parse_suite
+from .models import Cassette, Completion, Report
 from .providers import list_providers
+from .providers.cassette import RECORD_MODES, make_entry
 from .reporting import render_console, to_junit_xml
-from .runner import build_report, run_suite
+from .runner import build_report, cassette_path_for, run_suite
 
 app = typer.Typer(add_completion=False, help="pytest for LLM prompts — offline regression testing.")
 
@@ -84,6 +87,10 @@ def run(
 ) -> None:
     """Run suites and report. Offline by default — zero network, zero cost."""
     suites = _load(paths)
+    if record_mode not in RECORD_MODES:
+        raise typer.BadParameter("expected none|once|new_episodes|all", param_hint="--record-mode")
+    if report not in {"console", "json", "junit"}:
+        raise typer.BadParameter("expected console|json|junit", param_hint="--report")
     all_pass = True
     saw_miss = False
     reports: list[Report] = []
@@ -107,16 +114,21 @@ def run(
                 saw_miss = True
 
     if report == "json":
-        payload = "\n".join(r.to_json() for r in reports)
+        payload = (
+            reports[0].to_json()
+            if len(reports) == 1
+            else json.dumps(
+                [r.to_dict() for r in reports], indent=2, sort_keys=True, ensure_ascii=False
+            )
+        )
         _emit(payload, out)
     elif report == "junit":
-        payload = "\n".join(to_junit_xml(r.run) for r in reports)
-        _emit(payload, out)
+        _emit(to_junit_xml(*(r.run for r in reports)), out)
     else:
         for r in reports:
             render_console(r.run)
 
-    if saw_miss and offline:
+    if saw_miss:
         raise typer.Exit(3)
     raise typer.Exit(0 if all_pass else 1)
 
@@ -131,7 +143,14 @@ def record(
     """Capture live provider outputs into cassettes (needs an API key)."""
     suites = _load(paths)
     mode = "all" if overwrite else "new_episodes"
+    failed = False
     for suite in suites:
+        names = {provider or case.provider for case in suite.cases}
+        if "replay" in names or names.difference(list_providers()):
+            typer.secho(
+                f"error: {suite.name} needs a live --provider to record", fg="red", err=True
+            )
+            raise typer.Exit(2)
         run_result = run_suite(
             suite,
             provider=provider,
@@ -139,7 +158,22 @@ def record(
             cassette_dir=cassette_dir,
             offline=False,
         )
-        typer.echo(f"recorded {suite.name}: {run_result.counts}")
+        if run_result.passed:
+            typer.echo(f"recorded {suite.name}: {run_result.counts}")
+        else:
+            failed = True
+            render_console(run_result)
+    if failed:
+        raise typer.Exit(1)
+
+
+def _read_report(path: Path) -> Report | list[Report]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(data, list):
+        if not data:
+            raise ValueError(f"empty report list: {path}")
+        return [Report.from_dict(item) for item in data]
+    return Report.from_dict(data)
 
 
 @app.command(name="diff")
@@ -150,17 +184,15 @@ def diff_cmd(
     format: str = typer.Option("console", "--format", help="console|json"),
 ) -> None:
     """Compare two JSON reports; non-zero exit on any regression."""
+    if format not in {"console", "json"}:
+        raise typer.BadParameter("expected console|json", param_hint="--format")
     try:
-        base = Report.from_json(baseline.read_text())
-        curr = Report.from_json(current.read_text())
-    except (OSError, ValueError) as e:
+        d = diff_reports(_read_report(baseline), _read_report(current))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         typer.secho(f"error: {e}", fg="red", err=True)
         raise typer.Exit(2) from e
 
-    d = diff_reports(base, curr)
     if format == "json":
-        import json
-
         typer.echo(
             json.dumps(
                 {"counts": d.counts(), "regressions": [x.case_name for x in d.regressions]},
@@ -179,19 +211,37 @@ def diff_cmd(
 def init(
     directory: Path = typer.Option(Path("."), "--dir", help="target directory"),
 ) -> None:
-    """Scaffold an example suite and cassette directory."""
-    prompts_dir = directory / "prompts"
-    prompts_dir.mkdir(parents=True, exist_ok=True)
-    (directory / "tests" / "cassettes").mkdir(parents=True, exist_ok=True)
-    example = prompts_dir / "example.promptdiff.yaml"
-    example.write_text(_EXAMPLE_SUITE)
-    typer.echo(f"wrote {example}")
-    typer.echo("next: `promptdiff record prompts/` then `promptdiff run prompts/`")
+    """Scaffold a runnable offline suite and synthetic cassette."""
+    suite = parse_suite(yaml.safe_load(_EXAMPLE_SUITE))
+    example = directory / "prompts" / "example.promptdiff.yaml"
+    cassette = Cassette(path=cassette_path_for(suite, str(directory / "tests" / "cassettes")))
+    responses = {"capital_of_france": "Paris", "json_output": '{"name": "Ada", "age": 36}'}
+    for case in suite.cases:
+        completion = Completion(responses[case.name], case.model, case.provider)
+        cassette.put(
+            make_entry(case.provider, case.model, case.rendered_prompt, case.params, completion)
+        )
+
+    files = {example: _EXAMPLE_SUITE, Path(cassette.path): cassette.serialize()}
+    for path in files:
+        if path.exists() or path.is_symlink():
+            typer.secho(f"error: refusing to overwrite {path}", fg="red", err=True)
+            raise typer.Exit(2)
+    try:
+        for path, content in files.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("x", encoding="utf-8") as stream:
+                stream.write(content)
+            typer.echo(f"wrote {path}")
+    except OSError as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(2) from e
+    typer.echo(f"next: run `promptdiff run prompts/` from {directory}")
 
 
 def _emit(payload: str, out: Path | None) -> None:
     if out:
-        out.write_text(payload)
+        out.write_text(payload, encoding="utf-8")
         typer.echo(f"wrote report to {out}")
     else:
         typer.echo(payload)
@@ -200,7 +250,7 @@ def _emit(payload: str, out: Path | None) -> None:
 _EXAMPLE_SUITE = """\
 name: example
 defaults:
-  provider: replay
+  provider: openai
   model: gpt-4o-mini
   params:
     temperature: 0

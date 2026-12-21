@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as _dt
 import os
 import time
+from dataclasses import replace
 
 from . import __version__, assertions
 from .assertions import AssertionConfigError, EvalContext
@@ -45,7 +46,7 @@ def resolve_provider(
 ) -> tuple[Provider, str]:
     """Return ``(provider, effective_name)`` per the run configuration.
 
-    * ``offline`` or ``record_mode == 'none'`` with a replay provider -> ReplayProvider.
+    * Offline, explicit replay, or ``record_mode == 'none'`` -> ReplayProvider.
     * a live provider name with a real record mode -> RecordingProvider over the SDK.
     """
     name = provider_name or suite.defaults.get("provider", "replay")
@@ -141,8 +142,6 @@ def run_suite(
     if cassette is None:
         cassette = Cassette.load(cassette_path_for(suite, cassette_dir))
 
-    prov, eff_name = resolve_provider(suite, provider, record_mode, cassette, offline)
-
     cases = suite.cases
     if name_filter:
         needle = name_filter.lower()
@@ -150,9 +149,23 @@ def run_suite(
             c for c in cases if needle in c.name.lower() or any(needle in t.lower() for t in c.tags)
         ]
 
+    # Each case can override the suite provider. Record under the same identity
+    # that run_case will later use for offline lookup.
+    providers = {
+        name: resolve_provider(suite, name, record_mode, cassette, offline)
+        for name in {provider or case.provider for case in cases}
+    }
+    names = {name for _, name in providers.values()}
+    run_provider = next(iter(names), "replay") if len(names) <= 1 else "mixed"
     model = suite.defaults.get("model", cases[0].model if cases else "")
-    run = RunResult(suite_name=suite.name, provider=eff_name, model=model, started_at=_now_iso())
+    run = RunResult(
+        suite_name=suite.name, provider=run_provider, model=model, started_at=_now_iso()
+    )
     for case in cases:
+        prov, eff_name = providers[provider or case.provider]
+        # A live provider override also selects the original provider key during replay.
+        if provider and provider != "replay":
+            case = replace(case, provider=provider)
         result = run_case(
             case, prov, eff_name, snapshot_dir=snapshot_dir, update_snapshots=update_snapshots
         )
@@ -161,7 +174,7 @@ def run_suite(
             break
 
     # Persist any newly recorded episodes.
-    if isinstance(prov, RecordingProvider) and record_mode != "none":
+    if any(isinstance(prov, RecordingProvider) for prov, _ in providers.values()):
         cassette.save()
 
     return run
